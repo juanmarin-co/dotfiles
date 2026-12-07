@@ -1,11 +1,11 @@
 #!/usr/bin/env node
-// herdr-resume: persist and restore pi, codex, and agy sessions across reboots
+// herdr-resume: persist and restore codex and agy sessions across reboots
 // using herdr-core terminal labels (`hc label`).
 
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, statSync } from "node:fs";
 
-const SUPPORTED_AGENTS = new Set(["pi", "codex", "agy"]);
+const SUPPORTED_AGENTS = new Set(["codex", "agy"]);
 const DELIBERATE_EXIT_REASONS = new Set([
   "prompt_input_exit",
   "logout",
@@ -16,10 +16,6 @@ const DELIBERATE_EXIT_REASONS = new Set([
 
 // Per-agent runtime flag whitelist. Anything outside this list is ignored.
 const FLAG_WHITELIST = {
-  pi: {
-    value: new Set(["--session-dir", "--tui-mode"]),
-    bool: new Set(["--no-context-files", "-nc", "--no-approve", "-na", "--offline"]),
-  },
   codex: {
     value: new Set([
       "-c",
@@ -132,7 +128,7 @@ function isOneShot(agent, argv) {
     if (agent === "codex" && arg === "exec") {
       return true;
     }
-    if ((agent === "pi" || agent === "agy") && (arg === "-p" || arg === "--print")) {
+    if (agent === "agy" && (arg === "-p" || arg === "--print")) {
       return true;
     }
   }
@@ -264,14 +260,6 @@ function handleHook(agentHint) {
   setLabel(terminalId, JSON.stringify(record));
 }
 
-function handleClear() {
-  const terminalId = process.env.HC_TERMINAL_ID || "";
-  if (!terminalId) {
-    return;
-  }
-  setLabel(terminalId, "");
-}
-
 function handleCheck() {
   const terminalId = process.env.HC_TERMINAL_ID || "";
   if (!terminalId) {
@@ -300,9 +288,7 @@ function handleCheck() {
   setLabel(terminalId, "");
 
   let cmdParts = [];
-  if (rec.agent === "pi") {
-    cmdParts = ["pi", "--session", rec.session];
-  } else if (rec.agent === "codex") {
+  if (rec.agent === "codex") {
     cmdParts = ["codex", "resume", rec.session];
   } else if (rec.agent === "agy") {
     cmdParts = ["agy", "--conversation", rec.session];
@@ -346,8 +332,6 @@ function main() {
   try {
     if (cmd === "hook") {
       handleHook(agentHint);
-    } else if (cmd === "clear") {
-      handleClear();
     } else if (cmd === "check") {
       handleCheck();
     } else if (cmd === "precmd") {
