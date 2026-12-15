@@ -1,0 +1,111 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+    printf '%s\n' \
+        'Usage: browser-bridge [--profile DIRECTORY] [--workstation-port PORT]' \
+        '' \
+        'Share a headed Chromium session with the workstation until Chromium exits.' \
+        '  --profile DIRECTORY     Keep this dedicated profile (default: temporary).' \
+        '  --workstation-port PORT Workstation loopback port (default: 9222).' \
+        '  -h, --help              Show this help.'
+}
+
+fail() {
+    printf 'browser-bridge: %s\n' "$*" >&2
+    exit 1
+}
+
+profile=
+workstation_port=9222
+workstation=juan@workstation
+while (( $# )); do
+    case $1 in
+        --profile)
+            [[ -n ${2:-} && $2 != --* ]] || fail '--profile requires a directory'
+            profile=$2
+            shift 2
+            ;;
+        --workstation-port)
+            [[ ${2:-} =~ ^[0-9]{1,5}$ ]] || fail '--workstation-port requires a port from 1024 to 65535'
+            workstation_port=$((10#$2))
+            (( workstation_port >= 1024 && workstation_port <= 65535 )) || fail '--workstation-port requires a port from 1024 to 65535'
+            shift 2
+            ;;
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        *)
+            fail "unknown option: $1 (see --help)"
+            ;;
+    esac
+done
+
+command -v chromium >/dev/null || fail 'chromium is not installed'
+command -v ssh >/dev/null || fail 'ssh is not installed'
+[[ -n ${DISPLAY:-} || -n ${WAYLAND_DISPLAY:-} ]] || fail 'run this from the laptop desktop session'
+
+umask 077
+runtime=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/browser-bridge.XXXXXXXX")
+socket=$runtime/ssh
+browser_pid=
+cleanup() {
+    if [[ -S $socket ]]; then
+        ssh -S "$socket" -O exit "$workstation" >/dev/null 2>&1 || true
+    fi
+    if [[ -n $browser_pid ]]; then
+        kill "$browser_pid" 2>/dev/null || true
+        wait "$browser_pid" 2>/dev/null || true
+    fi
+    rm -rf -- "$runtime"
+}
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+if [[ -z $profile ]]; then
+    profile=$runtime/profile
+else
+    profile=$(realpath -m -- "$profile")
+    default_profile=$(realpath -m -- "${CHROME_USER_DATA_DIR:-${CHROME_CONFIG_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}}/chromium}")
+    [[ $profile != "$default_profile" && $profile != "$default_profile/"* ]] || fail 'choose a dedicated profile, not your everyday Chromium profile'
+fi
+mkdir -p -- "$profile"
+[[ ! -e $profile/SingletonLock && ! -L $profile/SingletonLock ]] || fail "Chromium profile is already in use: $profile"
+port_file=$profile/DevToolsActivePort
+rm -f -- "$port_file"
+
+# Chromium binds DevTools to loopback and writes the port it picked here.
+chromium --user-data-dir="$profile" --remote-debugging-port=0 --no-first-run about:blank >"$runtime/chromium.log" 2>&1 &
+browser_pid=$!
+chromium_port=
+for ((attempt = 0; attempt < 100; attempt++)); do
+    kill -0 "$browser_pid" 2>/dev/null || break
+    if [[ -f $port_file ]] && read -r chromium_port < "$port_file" && [[ $chromium_port =~ ^[0-9]{1,5}$ ]]; then
+        break
+    fi
+    chromium_port=
+    sleep 0.1
+done
+if [[ -z $chromium_port ]]; then
+    tail -n 12 -- "$runtime/chromium.log" >&2
+    fail 'Chromium did not start its DevTools server'
+fi
+
+# -f with ExitOnForwardFailure waits for the reverse listener before returning.
+if ! ssh -fNT -M -S "$socket" \
+        -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=8 \
+        -o ControlPersist=no -o ExitOnForwardFailure=yes \
+        -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
+        -R "127.0.0.1:$workstation_port:127.0.0.1:$chromium_port" "$workstation"; then
+    fail "could not forward workstation port $workstation_port; if it is in use, choose another with --workstation-port"
+fi
+
+printf 'On the workstation, run:\n  playwright-cli attach --session laptop --cdp http://127.0.0.1:%s\n' "$workstation_port"
+printf 'Close Chromium or press Ctrl+C to stop sharing.\n'
+status=0
+wait "$browser_pid" || status=$?
+browser_pid=
+exit "$status"
