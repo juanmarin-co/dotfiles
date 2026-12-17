@@ -50,7 +50,12 @@ umask 077
 runtime=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/browser-bridge.XXXXXXXX")
 socket=$runtime/ssh
 browser_pid=
+clipboard_pid=
 cleanup() {
+    if [[ -n $clipboard_pid ]] && jobs -pr | grep -Fxq -- "$clipboard_pid"; then
+        kill "$clipboard_pid" 2>/dev/null || true
+        wait "$clipboard_pid" 2>/dev/null || true
+    fi
     if [[ -S $socket ]]; then
         ssh -S "$socket" -O exit "$workstation" >/dev/null 2>&1 || true
     fi
@@ -103,8 +108,26 @@ if ! ssh -fNT -M -S "$socket" \
     fail "could not forward workstation port $workstation_port; if it is in use, choose another with --workstation-port"
 fi
 
-printf 'On the workstation, run:\n  playwright-cli attach --session laptop --cdp http://127.0.0.1:%s\n' "$workstation_port"
+attach_command="playwright-cli attach --session laptop --cdp http://127.0.0.1:$workstation_port"
+printf 'On the workstation, run:\n  %s\n' "$attach_command"
 printf 'Close Chromium or press Ctrl+C to stop sharing.\n'
+
+if [[ -n ${WAYLAND_DISPLAY:-} ]] && command -v wl-copy >/dev/null; then
+    (
+        while :; do
+            if wl-copy -- "$attach_command"; then
+                printf 'Attach command copied to clipboard.\n'
+            else
+                printf 'Could not copy; use the attach command printed above.\n' >&2
+            fi
+            [[ -t 0 ]] || break
+            printf 'Press Enter to copy the attach command again.\n'
+            IFS= read -r || break
+        done
+    ) <&0 &
+    clipboard_pid=$!
+fi
+
 status=0
 wait "$browser_pid" || status=$?
 browser_pid=
