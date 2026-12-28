@@ -1,41 +1,14 @@
 #!/usr/bin/env node
-// herdr-resume: persist and restore codex and agy sessions across reboots
+// herdr-resume: persist and restore agy sessions across reboots
 // using herdr-core terminal labels (`hc label`).
 
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, statSync } from "node:fs";
 
-const SUPPORTED_AGENTS = new Set(["codex", "agy"]);
-const DELIBERATE_EXIT_REASONS = new Set([
-  "prompt_input_exit",
-  "logout",
-  "clear",
-  "quit",
-  "exit",
-]);
-
-// Per-agent runtime flag whitelist. Anything outside this list is ignored.
+// agy runtime flags safe to carry over when resuming.
 const FLAG_WHITELIST = {
-  codex: {
-    value: new Set([
-      "-c",
-      "--config",
-      "--enable",
-      "--disable",
-      "-p",
-      "--profile",
-      "-s",
-      "--sandbox",
-      "--add-dir",
-      "--remote",
-      "--remote-auth-token-env",
-    ]),
-    bool: new Set(["--search", "--no-alt-screen", "--no-daemon"]),
-  },
-  agy: {
-    value: new Set(["--mode", "--effort", "--agent", "--add-dir", "--project", "--settings"]),
-    bool: new Set(["--sandbox", "--remote-agent", "--remote-control"]),
-  },
+  value: new Set(["--mode", "--effort", "--agent", "--add-dir", "--project", "--settings"]),
+  bool: new Set(["--sandbox", "--remote-agent", "--remote-control"]),
 };
 
 function readStdin() {
@@ -123,25 +96,17 @@ function readProcArgv(pid) {
   }
 }
 
-function isOneShot(agent, argv) {
+function isOneShot(argv) {
   for (const arg of argv.slice(1)) {
-    if (agent === "codex" && arg === "exec") {
-      return true;
-    }
-    if (agent === "agy" && (arg === "-p" || arg === "--print")) {
+    if (arg === "-p" || arg === "--print") {
       return true;
     }
   }
   return false;
 }
 
-function filterFlags(agent, argv) {
+function filterFlags(argv) {
   const kept = [];
-  const whitelist = FLAG_WHITELIST[agent];
-  if (!whitelist) {
-    return kept;
-  }
-
   const args = argv.slice(1);
   let i = 0;
 
@@ -159,7 +124,7 @@ function filterFlags(agent, argv) {
       hasInlineVal = true;
     }
 
-    if (whitelist.value.has(flagName)) {
+    if (FLAG_WHITELIST.value.has(flagName)) {
       if (hasInlineVal) {
         kept.push(arg);
         i += 1;
@@ -172,7 +137,7 @@ function filterFlags(agent, argv) {
       continue;
     }
 
-    if (!hasInlineVal && whitelist.bool.has(flagName)) {
+    if (!hasInlineVal && FLAG_WHITELIST.bool.has(flagName)) {
       kept.push(flagName);
     }
 
@@ -214,22 +179,12 @@ function handleHook(agentHint) {
     return;
   }
 
-  if (event === "SessionEnd") {
-    const reason = String(payload.reason || "");
-    if (reason && DELIBERATE_EXIT_REASONS.has(reason)) {
-      setLabel(terminalId, "");
-    }
-    return;
-  }
-
-  const isRecordEvent =
-    event === "SessionStart" || event === "PreInvocation" || event === "UserPromptSubmit";
-  if (!isRecordEvent || !session) {
+  if ((event !== "SessionStart" && event !== "PreInvocation") || !session) {
     return;
   }
 
   const agent = agentHint || String(terminal.status?.app || "");
-  if (!SUPPORTED_AGENTS.has(agent)) {
+  if (agent !== "agy") {
     return;
   }
 
@@ -242,7 +197,7 @@ function handleHook(agentHint) {
     argv = readProcArgv(targetPid);
   }
 
-  if (isOneShot(agent, argv)) {
+  if (isOneShot(argv)) {
     return;
   }
 
@@ -255,7 +210,7 @@ function handleHook(agentHint) {
     agent,
     session,
     cwd,
-    flags: filterFlags(agent, argv),
+    flags: filterFlags(argv),
   };
   setLabel(terminalId, JSON.stringify(record));
 }
@@ -272,7 +227,7 @@ function handleCheck() {
   }
 
   const rec = parseJson(terminal.labels.resume);
-  if (!rec || !SUPPORTED_AGENTS.has(rec.agent) || !rec.session || !rec.cwd) {
+  if (!rec || rec.agent !== "agy" || !rec.session || !rec.cwd) {
     return;
   }
 
@@ -287,13 +242,7 @@ function handleCheck() {
   // Consume the label before launching so a startup failure never loops.
   setLabel(terminalId, "");
 
-  let cmdParts = [];
-  if (rec.agent === "codex") {
-    cmdParts = ["codex", "resume", rec.session];
-  } else if (rec.agent === "agy") {
-    cmdParts = ["agy", "--conversation", rec.session];
-  }
-
+  const cmdParts = ["agy", "--conversation", rec.session];
   if (Array.isArray(rec.flags)) {
     for (const flag of rec.flags) {
       cmdParts.push(String(flag));
